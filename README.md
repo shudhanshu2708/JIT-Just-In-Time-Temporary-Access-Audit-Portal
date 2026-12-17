@@ -35,11 +35,11 @@ backend/
   .env.example
   src/
     app.js
-    config/          # MongoDB connection and idempotent resource seeding
-    controllers/    # Resource and access-request handlers
-    middleware/     # Actor context and error handling
-    models/          # Resource and access-request schemas
-    routes/          # Express API routes
+    config/       # MongoDB connection and idempotent resource seeding
+    controllers/  # Resource and access-request handlers
+    middleware/   # Actor context and error handling
+    models/       # Resource and access-request schemas
+    routes/       # Express API routes
   tests/
     requests.test.js
 frontend/
