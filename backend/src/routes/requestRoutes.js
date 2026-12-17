@@ -11,6 +11,7 @@ const {
 
 const router = express.Router();
 
+// Keep the fixed alerts path ahead of parameterized request routes.
 router.get('/alerts', listAlerts);
 router.get('/', listRequests);
 router.post('/', createRequest);
