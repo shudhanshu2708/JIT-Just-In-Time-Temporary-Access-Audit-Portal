@@ -1,121 +1,600 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import './App.css'
 
+const API_URL = (
+  import.meta.env.VITE_API_URL || 'http://localhost:5000/api'
+).replace(/\/+$/, '')
+
+const FILTERS = [
+  'all',
+  'pending',
+  'active',
+  'closed',
+  'denied',
+  'expired',
+  'revoked',
+]
+
+const EMPTY_SUMMARY = { pending: 0, active: 0, closed: 0 }
+
+async function apiRequest(path, { role, email, method = 'GET', body } = {}) {
+  const headers = {
+    'x-actor-role': role,
+    'x-actor-email': email,
+  }
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+
+  const response = await fetch(`${API_URL}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+
+  const data = await response.json().catch(() => ({}))
+
+  if (!response.ok) {
+    const message = data.error || 'The request could not be completed.'
+    throw new Error(`HTTP ${response.status}: ${message}`)
+  }
+
+  return data
+}
+
+function formatDate(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleString(undefined, {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      })
+}
+
+function titleCase(value) {
+  return value.charAt(0).toUpperCase() + value.slice(1)
+}
+
 function App() {
-  const [count, setCount] = useState(0)
+  const [role, setRole] = useState('developer')
+  const [email, setEmail] = useState('dev@company.com')
+  const [filter, setFilter] = useState('all')
+  const [resources, setResources] = useState([])
+  const [requests, setRequests] = useState([])
+  const [summary, setSummary] = useState(EMPTY_SUMMARY)
+  const [selectedResource, setSelectedResource] = useState('')
+  const [durationMinutes, setDurationMinutes] = useState('')
+  const [reason, setReason] = useState('')
+  const [decisionNotes, setDecisionNotes] = useState({})
+  const [resourceError, setResourceError] = useState('')
+  const [requestError, setRequestError] = useState('')
+  const [formError, setFormError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [successMessage, setSuccessMessage] = useState('')
+  const [loadingResources, setLoadingResources] = useState(true)
+  const [loadingRequests, setLoadingRequests] = useState(true)
+  const [submitting, setSubmitting] = useState(false)
+  const [busyRequestId, setBusyRequestId] = useState('')
+
+  const activeResource = useMemo(
+    () => resources.find((resource) => resource._id === selectedResource),
+    [resources, selectedResource],
+  )
+
+  const loadResources = useCallback(async () => {
+    setLoadingResources(true)
+    setResourceError('')
+    try {
+      const data = await apiRequest('/resources', { role, email })
+      setResources(data.resources || [])
+      setSelectedResource((current) =>
+        data.resources?.some((resource) => resource._id === current)
+          ? current
+          : data.resources?.[0]?._id || '',
+      )
+    } catch (error) {
+      setResourceError(error.message)
+    } finally {
+      setLoadingResources(false)
+    }
+  }, [email, role])
+
+  const loadRequests = useCallback(async () => {
+    setLoadingRequests(true)
+    setRequestError('')
+    try {
+      const query = new URLSearchParams({ status: filter })
+      const data = await apiRequest(`/requests?${query}`, { role, email })
+      setRequests(data.requests || [])
+      setSummary(data.summary || EMPTY_SUMMARY)
+    } catch (error) {
+      setRequestError(error.message)
+    } finally {
+      setLoadingRequests(false)
+    }
+  }, [email, filter, role])
+
+  useEffect(() => {
+    loadResources()
+  }, [loadResources])
+
+  useEffect(() => {
+    loadRequests()
+  }, [loadRequests])
+
+  function changeRole(event) {
+    const nextRole = event.target.value
+    setRole(nextRole)
+    setEmail(nextRole === 'approver' ? 'lead@company.com' : 'dev@company.com')
+  }
+
+  async function submitRequest(event) {
+    event.preventDefault()
+    setFormError('')
+    setSuccessMessage('')
+
+    const parsedDuration = Number(durationMinutes)
+    if (!selectedResource) {
+      setFormError('Choose a resource before submitting your request.')
+      return
+    }
+    if (
+      durationMinutes.trim() === '' ||
+      !Number.isSafeInteger(parsedDuration) ||
+      parsedDuration < 5
+    ) {
+      setFormError('Duration must be a whole number of at least 5 minutes.')
+      return
+    }
+    if (
+      activeResource &&
+      parsedDuration > activeResource.maxDurationMinutes
+    ) {
+      setFormError(
+        `This resource allows a maximum of ${activeResource.maxDurationMinutes} minutes.`,
+      )
+      return
+    }
+    if (reason.trim().length < 10) {
+      setFormError('Please provide a reason of at least 10 characters.')
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      await apiRequest('/requests', {
+        role,
+        email,
+        method: 'POST',
+        body: {
+          resourceId: selectedResource,
+          durationMinutes: parsedDuration,
+          reason: reason.trim(),
+        },
+      })
+      setReason('')
+      setSuccessMessage('Your access request was submitted.')
+      await loadRequests()
+    } catch (error) {
+      setFormError(error.message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function performAction(accessRequest, action) {
+    setActionError('')
+    setSuccessMessage('')
+    setBusyRequestId(accessRequest._id)
+    try {
+      await apiRequest(`/requests/${accessRequest._id}/${action}`, {
+        role,
+        email,
+        method: 'PATCH',
+        body: { note: decisionNotes[accessRequest._id] || '' },
+      })
+      setDecisionNotes((current) => ({ ...current, [accessRequest._id]: '' }))
+      const actionLabel = {
+        approve: 'approved',
+        deny: 'denied',
+        revoke: 'revoked',
+      }[action]
+      setSuccessMessage(`Request ${actionLabel} successfully.`)
+      await loadRequests()
+    } catch (error) {
+      setActionError(error.message)
+    } finally {
+      setBusyRequestId('')
+    }
+  }
 
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
+    <div className="portal-shell">
+      <header className="topbar">
+        <a className="brand" href="/" aria-label="JIT Access Portal home">
+          <span className="brand-mark" aria-hidden="true">J</span>
+          <span>
+            <strong>Access Desk</strong>
+            <small>JUST-IN-TIME PORTAL</small>
+          </span>
+        </a>
+        <div className="topbar-meta">
+          <span className="connection-dot" />
+          <span>Temporary access, fully audited</span>
         </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.jsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
+      </header>
 
-      <div className="ticks"></div>
+      <main className="page-content">
+        <section className="page-heading">
+          <div>
+            <p className="eyebrow">SECURE ACCESS WORKSPACE</p>
+            <h1>Access, on your terms.</h1>
+            <p className="page-subtitle">
+              Request just enough access for just enough time. Every decision is
+              recorded.
+            </p>
+          </div>
+          <section className="actor-card" aria-label="Request identity">
+            <div className="actor-card-heading">
+              <span className="actor-avatar" aria-hidden="true">
+                {email.trim().charAt(0).toUpperCase() || 'U'}
+              </span>
+              <div>
+                <strong>Working as</strong>
+                <small>Identity is sent with each API request</small>
+              </div>
+            </div>
+            <label>
+              Role
+              <select value={role} onChange={changeRole}>
+                <option value="developer">Developer</option>
+                <option value="approver">Approver</option>
+              </select>
+            </label>
+            <label>
+              Email
+              <input
+                type="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="you@company.com"
+                autoComplete="email"
+              />
+            </label>
+          </section>
+        </section>
 
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
+        <section className="summary-grid" aria-label="Request summary">
+          {[
+            { key: 'pending', label: 'Pending review', icon: '◷' },
+            { key: 'active', label: 'Active grants', icon: '↗' },
+            { key: 'closed', label: 'Closed requests', icon: '✓' },
+          ].map((item) => (
+            <article className={`summary-card summary-${item.key}`} key={item.key}>
+              <span className="summary-icon" aria-hidden="true">{item.icon}</span>
+              <div>
+                <span>{item.label}</span>
+                <strong>{summary[item.key] ?? 0}</strong>
+              </div>
+            </article>
+          ))}
+        </section>
 
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+        <div className="workspace-grid">
+          <aside className="request-panel">
+            <div className="section-heading">
+              <div>
+                <p className="eyebrow">NEW REQUEST</p>
+                <h2>Request access</h2>
+              </div>
+              <span className="heading-icon" aria-hidden="true">＋</span>
+            </div>
+            <p className="panel-intro">
+              Select a resource and tell the approver what you need.
+            </p>
+
+            {resourceError && (
+              <div className="feedback error" role="alert">{resourceError}</div>
+            )}
+
+            {role === 'approver' ? (
+              <div className="role-notice" role="status">
+                <span className="role-notice-icon" aria-hidden="true">i</span>
+                <h3>Approvers can’t submit access requests</h3>
+                <p>
+                  Switch to a developer role to request temporary access. Your
+                  approver permissions will still be available in the queue.
+                </p>
+                <button
+                  className="button button-secondary"
+                  type="button"
+                  onClick={() => {
+                    setRole('developer')
+                    setEmail('dev@company.com')
+                  }}
+                >
+                  Switch to developer
+                </button>
+              </div>
+            ) : (
+              <form className="request-form" onSubmit={submitRequest}>
+              <label>
+                Resource
+                <select
+                  value={selectedResource}
+                  onChange={(event) => setSelectedResource(event.target.value)}
+                  disabled={loadingResources || resources.length === 0}
+                  required
+                >
+                  {resources.length === 0 && (
+                    <option value="">
+                      {loadingResources ? 'Loading resources…' : 'No resources available'}
+                    </option>
+                  )}
+                  {resources.map((resource) => (
+                    <option key={resource._id} value={resource._id}>
+                      {resource.name} · {resource.environment}
+                    </option>
+                  ))}
+                </select>
+                {activeResource && (
+                  <span className="field-hint">
+                    {titleCase(activeResource.environment)} environment · up to{' '}
+                    {activeResource.maxDurationMinutes} minutes
+                  </span>
+                )}
+              </label>
+
+              <label>
+                Duration
+                <div className="input-suffix">
+                  <input
+                    type="number"
+                    min="5"
+                    max={activeResource?.maxDurationMinutes}
+                    step="1"
+                    value={durationMinutes}
+                    onChange={(event) => setDurationMinutes(event.target.value)}
+                    placeholder="60"
+                    required
+                  />
+                  <span>minutes</span>
+                </div>
+                {activeResource && (
+                  <span className="field-hint">
+                    Maximum {activeResource.maxDurationMinutes} minutes
+                  </span>
+                )}
+              </label>
+
+              <label>
+                Business reason
+                <textarea
+                  value={reason}
+                  onChange={(event) => setReason(event.target.value)}
+                  minLength="10"
+                  maxLength="500"
+                  rows="4"
+                  placeholder="What task requires this access?"
+                  required
+                />
+                <span className="field-hint">
+                  {reason.trim().length}/500 characters · at least 10 required
+                </span>
+              </label>
+
+              {formError && <div className="feedback error" role="alert">{formError}</div>}
+              <button
+                className="button button-primary submit-button"
+                type="submit"
+                disabled={submitting || loadingResources || !email.trim()}
+              >
+                {submitting ? 'Submitting…' : 'Submit access request'}
+                {!submitting && <span aria-hidden="true">→</span>}
+              </button>
+              </form>
+            )}
+          </aside>
+
+          <section className="queue-panel" aria-label="Access requests">
+            <div className="queue-heading">
+              <div>
+                <p className="eyebrow">ACCESS ACTIVITY</p>
+                <h2>Requests queue</h2>
+              </div>
+              <button
+                className="button button-secondary refresh-button"
+                type="button"
+                onClick={loadRequests}
+                disabled={loadingRequests}
+              >
+                <span className={loadingRequests ? 'refresh-icon spinning' : 'refresh-icon'} aria-hidden="true">↻</span>
+                {loadingRequests ? 'Refreshing' : 'Refresh'}
+              </button>
+            </div>
+
+            <div className="filter-tabs" role="tablist" aria-label="Filter requests">
+              {FILTERS.map((status) => (
+                <button
+                  className={filter === status ? 'filter-tab selected' : 'filter-tab'}
+                  key={status}
+                  type="button"
+                  role="tab"
+                  aria-selected={filter === status}
+                  onClick={() => setFilter(status)}
+                >
+                  {titleCase(status)}
+                </button>
+              ))}
+            </div>
+
+            {requestError && <div className="feedback error" role="alert">{requestError}</div>}
+            {actionError && <div className="feedback error" role="alert">{actionError}</div>}
+            {successMessage && <div className="feedback success" role="status">{successMessage}</div>}
+
+            {loadingRequests ? (
+              <div className="queue-message">
+                <span className="loader" />
+                Loading access activity…
+              </div>
+            ) : requests.length === 0 ? (
+              <div className="empty-state">
+                <span className="empty-icon" aria-hidden="true">⌁</span>
+                <h3>No {filter === 'all' ? '' : `${filter} `}requests yet</h3>
+                <p>When access is requested, it will appear here with its audit trail.</p>
+              </div>
+            ) : (
+              <div className="request-list">
+                {requests.map((accessRequest) => {
+                  const resource =
+                    accessRequest.resourceId && typeof accessRequest.resourceId === 'object'
+                      ? accessRequest.resourceId
+                      : null
+                  const canApprove = role === 'approver' && accessRequest.status === 'pending'
+                  const canRevoke = role === 'approver' && accessRequest.status === 'active'
+
+                  return (
+                    <article className="request-card" key={accessRequest._id}>
+                      <div className="request-card-header">
+                        <div className="resource-title">
+                          <span className="resource-symbol" aria-hidden="true">▦</span>
+                          <div>
+                            <h3>{resource?.name || 'Resource unavailable'}</h3>
+                            <span className="resource-environment">
+                              {resource?.environment || 'Unknown environment'}
+                              {resource?.maxDurationMinutes
+                                ? ` · max ${resource.maxDurationMinutes} min`
+                                : ''}
+                            </span>
+                          </div>
+                        </div>
+                        <span className={`status-badge status-${accessRequest.status}`}>
+                          <span />
+                          {accessRequest.status}
+                        </span>
+                      </div>
+
+                      <div className="request-details">
+                        <div>
+                          <span>Requested by</span>
+                          <strong>{accessRequest.requesterEmail}</strong>
+                        </div>
+                        <div>
+                          <span>Duration</span>
+                          <strong>{accessRequest.durationMinutes} min</strong>
+                        </div>
+                        <div>
+                          <span>Reviewed by</span>
+                          <strong>{accessRequest.reviewedBy || 'Awaiting review'}</strong>
+                        </div>
+                        <div>
+                          <span>Approved</span>
+                          <strong>{formatDate(accessRequest.approvedAt)}</strong>
+                        </div>
+                        <div>
+                          <span>Expires</span>
+                          <strong>{formatDate(accessRequest.expiresAt)}</strong>
+                        </div>
+                      </div>
+
+                      <div className="request-reason">
+                        <span>Reason</span>
+                        <p>{accessRequest.reason}</p>
+                      </div>
+
+                      {role === 'approver' && (canApprove || canRevoke) && (
+                        <div className="decision-controls">
+                          <label>
+                            Decision note <span>(optional)</span>
+                            <input
+                              value={decisionNotes[accessRequest._id] || ''}
+                              maxLength="300"
+                              onChange={(event) =>
+                                setDecisionNotes((current) => ({
+                                  ...current,
+                                  [accessRequest._id]: event.target.value,
+                                }))
+                              }
+                              placeholder="Add context for the audit trail"
+                            />
+                          </label>
+                          <div className="decision-buttons">
+                            {canApprove && (
+                              <>
+                                <button
+                                  className="button button-approve"
+                                  type="button"
+                                  disabled={busyRequestId === accessRequest._id}
+                                  onClick={() => performAction(accessRequest, 'approve')}
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  className="button button-deny"
+                                  type="button"
+                                  disabled={busyRequestId === accessRequest._id}
+                                  onClick={() => performAction(accessRequest, 'deny')}
+                                >
+                                  Deny
+                                </button>
+                              </>
+                            )}
+                            {canRevoke && (
+                              <button
+                                className="button button-deny"
+                                type="button"
+                                disabled={busyRequestId === accessRequest._id}
+                                onClick={() => performAction(accessRequest, 'revoke')}
+                              >
+                                Revoke
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      <details className="audit-details">
+                        <summary>
+                          <span>Audit trail</span>
+                          <span className="audit-count">
+                            {accessRequest.auditTrail?.length || 0} events
+                          </span>
+                        </summary>
+                        {accessRequest.auditTrail?.length ? (
+                          <ol className="audit-list">
+                            {accessRequest.auditTrail.map((entry, index) => (
+                              <li key={`${entry.action}-${entry.timestamp}-${index}`}>
+                                <span className={`audit-marker audit-${entry.action.toLowerCase()}`} />
+                                <div className="audit-content">
+                                  <div className="audit-title">
+                                    <strong>{entry.action}</strong>
+                                    <time dateTime={entry.timestamp}>
+                                      {formatDate(entry.timestamp)}
+                                    </time>
+                                  </div>
+                                  <span className="audit-actor">by {entry.actor}</span>
+                                  {entry.note && <p>{entry.note}</p>}
+                                </div>
+                              </li>
+                            ))}
+                          </ol>
+                        ) : (
+                          <p className="no-audit">No audit events recorded.</p>
+                        )}
+                      </details>
+                    </article>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      </main>
+      <footer className="page-footer">
+        <span>JIT Access Desk</span>
+        <span>Access is temporary. Accountability is permanent.</span>
+      </footer>
+    </div>
   )
 }
 
