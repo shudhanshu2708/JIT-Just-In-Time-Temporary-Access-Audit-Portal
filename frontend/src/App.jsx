@@ -55,6 +55,17 @@ function titleCase(value) {
   return value.charAt(0).toUpperCase() + value.slice(1)
 }
 
+function RiskBadge({ environment }) {
+  const risk =
+    environment === 'prod'
+      ? { label: 'Critical', className: 'critical' }
+      : environment === 'staging'
+        ? { label: 'High', className: 'high' }
+        : { label: 'Standard', className: 'standard' }
+
+  return <span className={`risk-badge risk-${risk.className}`}>{risk.label}</span>
+}
+
 function App() {
   const [role, setRole] = useState('developer')
   const [email, setEmail] = useState('dev@company.com')
@@ -62,10 +73,15 @@ function App() {
   const [resources, setResources] = useState([])
   const [requests, setRequests] = useState([])
   const [summary, setSummary] = useState(EMPTY_SUMMARY)
+  const [alerts, setAlerts] = useState({ pendingCritical: [], recentEvents: [] })
+  const [alertsError, setAlertsError] = useState('')
+  const [loadingAlerts, setLoadingAlerts] = useState(false)
   const [selectedResource, setSelectedResource] = useState('')
   const [durationMinutes, setDurationMinutes] = useState('')
   const [reason, setReason] = useState('')
   const [decisionNotes, setDecisionNotes] = useState({})
+  const [actionNotes, setActionNotes] = useState({})
+  const [actionFeedback, setActionFeedback] = useState({})
   const [resourceError, setResourceError] = useState('')
   const [requestError, setRequestError] = useState('')
   const [formError, setFormError] = useState('')
@@ -75,6 +91,7 @@ function App() {
   const [loadingRequests, setLoadingRequests] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [busyRequestId, setBusyRequestId] = useState('')
+  const [busyActionId, setBusyActionId] = useState('')
 
   const activeResource = useMemo(
     () => resources.find((resource) => resource._id === selectedResource),
@@ -114,6 +131,29 @@ function App() {
     }
   }, [email, filter, role])
 
+  const loadAlerts = useCallback(async () => {
+    if (role !== 'approver') {
+      setAlerts({ pendingCritical: [], recentEvents: [] })
+      setAlertsError('')
+      setLoadingAlerts(false)
+      return
+    }
+
+    setLoadingAlerts(true)
+    setAlertsError('')
+    try {
+      const data = await apiRequest('/requests/alerts', { role, email })
+      setAlerts({
+        pendingCritical: data.pendingCritical || [],
+        recentEvents: data.recentEvents || [],
+      })
+    } catch (error) {
+      setAlertsError(error.message)
+    } finally {
+      setLoadingAlerts(false)
+    }
+  }, [email, role])
+
   useEffect(() => {
     loadResources()
   }, [loadResources])
@@ -121,6 +161,10 @@ function App() {
   useEffect(() => {
     loadRequests()
   }, [loadRequests])
+
+  useEffect(() => {
+    loadAlerts()
+  }, [loadAlerts])
 
   function changeRole(event) {
     const nextRole = event.target.value
@@ -201,11 +245,61 @@ function App() {
       }[action]
       setSuccessMessage(`Request ${actionLabel} successfully.`)
       await loadRequests()
+      await loadAlerts()
     } catch (error) {
       setActionError(error.message)
     } finally {
       setBusyRequestId('')
     }
+  }
+
+  async function logActiveAction(accessRequest) {
+    const actionNote = (actionNotes[accessRequest._id] || '').trim()
+    if (actionNote.length < 5 || actionNote.length > 300) {
+      setActionFeedback((current) => ({
+        ...current,
+        [accessRequest._id]: {
+          type: 'error',
+          message: 'Action notes must be between 5 and 300 characters.',
+        },
+      }))
+      return
+    }
+
+    setBusyActionId(accessRequest._id)
+    setActionFeedback((current) => ({
+      ...current,
+      [accessRequest._id]: null,
+    }))
+    try {
+      await apiRequest(`/requests/${accessRequest._id}/actions`, {
+        role,
+        email,
+        method: 'POST',
+        body: { actionNote },
+      })
+      setActionNotes((current) => ({ ...current, [accessRequest._id]: '' }))
+      setActionFeedback((current) => ({
+        ...current,
+        [accessRequest._id]: {
+          type: 'success',
+          message: 'Action added to the audit trail.',
+        },
+      }))
+      await loadRequests()
+    } catch (error) {
+      setActionFeedback((current) => ({
+        ...current,
+        [accessRequest._id]: { type: 'error', message: error.message },
+      }))
+    } finally {
+      setBusyActionId('')
+    }
+  }
+
+  async function refreshDashboard() {
+    await loadRequests()
+    if (role === 'approver') await loadAlerts()
   }
 
   return (
@@ -280,6 +374,100 @@ function App() {
           ))}
         </section>
 
+        {role === 'approver' && (
+          <section className="lead-feed-panel" aria-label="Lead alerts and activity feed">
+            <div className="lead-feed-header">
+              <div>
+                <p className="eyebrow">OVERSIGHT</p>
+                <h2>Lead Alerts &amp; Activity Feed</h2>
+                <p>High-risk requests and the latest audit events across the system.</p>
+              </div>
+              <span className="lead-alert-count">
+                {alerts.pendingCritical.length} high-risk pending
+              </span>
+            </div>
+
+            {alertsError && <div className="feedback error" role="alert">{alertsError}</div>}
+
+            {loadingAlerts ? (
+              <div className="lead-feed-loading">
+                <span className="loader" />
+                Loading lead alerts…
+              </div>
+            ) : (
+              <div className="lead-feed-grid">
+                <section className="critical-alerts" aria-label="Critical and high-risk pending requests">
+                  <div className="critical-alert-banner">
+                    <span className="critical-alert-mark" aria-hidden="true">!</span>
+                    <div>
+                      <strong>
+                        {alerts.pendingCritical.length
+                          ? `${alerts.pendingCritical.length} high-risk request${alerts.pendingCritical.length === 1 ? '' : 's'} need attention`
+                          : 'No high-risk requests waiting'}
+                      </strong>
+                      <span>Production and staging access requests</span>
+                    </div>
+                  </div>
+                  {alerts.pendingCritical.length ? (
+                    <ul className="critical-alert-list">
+                      {alerts.pendingCritical.map((alert) => {
+                        const resource =
+                          alert.resourceId && typeof alert.resourceId === 'object'
+                            ? alert.resourceId
+                            : null
+                        return (
+                          <li key={alert._id}>
+                            <div>
+                              <strong>{resource?.name || 'Resource unavailable'}</strong>
+                              <span>{alert.requesterEmail} · {alert.durationMinutes} min</span>
+                            </div>
+                            <div className="critical-alert-meta">
+                              {resource && <RiskBadge environment={resource.environment} />}
+                              <time>{formatDate(alert.createdAt)}</time>
+                            </div>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="feed-empty">New high-risk requests will appear here.</p>
+                  )}
+                </section>
+
+                <section className="recent-activity" aria-label="Recent audit events">
+                  <div className="feed-section-heading">
+                    <h3>Recent activity</h3>
+                    <span>{alerts.recentEvents.length} latest events</span>
+                  </div>
+                  {alerts.recentEvents.length ? (
+                    <ol className="recent-event-list">
+                      {alerts.recentEvents.map((event, index) => (
+                        <li key={`${event.requestId}-${event.timestamp}-${index}`}>
+                          <span className={`event-marker event-${event.action.toLowerCase()}`} />
+                          <div className="event-content">
+                            <div className="event-title">
+                              <strong>{event.action.replaceAll('_', ' ')}</strong>
+                              <time>{formatDate(event.timestamp)}</time>
+                            </div>
+                            <span>
+                              {event.resourceName || 'Unknown resource'}
+                              {event.environment ? ` · ${event.environment}` : ''}
+                              {' · by '}{event.actor}
+                            </span>
+                            {event.note && <p>{event.note}</p>}
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  ) : (
+                    <p className="feed-empty">Audit events will appear here as requests change.</p>
+                  )}
+                </section>
+              </div>
+            )}
+          </section>
+        )}
+
         <div className="workspace-grid">
           <aside className="request-panel">
             <div className="section-heading">
@@ -339,8 +527,11 @@ function App() {
                 </select>
                 {activeResource && (
                   <span className="field-hint">
-                    {titleCase(activeResource.environment)} environment · up to{' '}
-                    {activeResource.maxDurationMinutes} minutes
+                    <span className="resource-risk-line">
+                      <span>{titleCase(activeResource.environment)} environment</span>
+                      <RiskBadge environment={activeResource.environment} />
+                      <span>Up to {activeResource.maxDurationMinutes} minutes</span>
+                    </span>
                   </span>
                 )}
               </label>
@@ -405,11 +596,11 @@ function App() {
               <button
                 className="button button-secondary refresh-button"
                 type="button"
-                onClick={loadRequests}
-                disabled={loadingRequests}
+                onClick={refreshDashboard}
+                disabled={loadingRequests || loadingAlerts}
               >
-                <span className={loadingRequests ? 'refresh-icon spinning' : 'refresh-icon'} aria-hidden="true">↻</span>
-                {loadingRequests ? 'Refreshing' : 'Refresh'}
+                <span className={loadingRequests || loadingAlerts ? 'refresh-icon spinning' : 'refresh-icon'} aria-hidden="true">↻</span>
+                {loadingRequests || loadingAlerts ? 'Refreshing' : 'Refresh'}
               </button>
             </div>
 
@@ -452,6 +643,12 @@ function App() {
                       : null
                   const canApprove = role === 'approver' && accessRequest.status === 'pending'
                   const canRevoke = role === 'approver' && accessRequest.status === 'active'
+                  const isOwner =
+                    accessRequest.requesterEmail?.toLowerCase() === email.trim().toLowerCase()
+                  const canLogAction =
+                    role === 'developer' &&
+                    isOwner &&
+                    accessRequest.status === 'active'
 
                   return (
                     <article className="request-card" key={accessRequest._id}>
@@ -461,10 +658,13 @@ function App() {
                           <div>
                             <h3>{resource?.name || 'Resource unavailable'}</h3>
                             <span className="resource-environment">
-                              {resource?.environment || 'Unknown environment'}
-                              {resource?.maxDurationMinutes
-                                ? ` · max ${resource.maxDurationMinutes} min`
-                                : ''}
+                              <span className="resource-environment-details">
+                                {resource?.environment || 'Unknown environment'}
+                                {resource?.maxDurationMinutes
+                                  ? ` · max ${resource.maxDurationMinutes} min`
+                                  : ''}
+                              </span>
+                              {resource && <RiskBadge environment={resource.environment} />}
                             </span>
                           </div>
                         </div>
@@ -501,6 +701,45 @@ function App() {
                         <span>Reason</span>
                         <p>{accessRequest.reason}</p>
                       </div>
+
+                      {canLogAction && (
+                        <div className="session-action">
+                          <div className="session-action-heading">
+                            <strong>Log Action</strong>
+                            <span>Record work performed during this active session.</span>
+                          </div>
+                          <div className="session-action-controls">
+                            <input
+                              value={actionNotes[accessRequest._id] || ''}
+                              maxLength="300"
+                              onChange={(event) =>
+                                setActionNotes((current) => ({
+                                  ...current,
+                                  [accessRequest._id]: event.target.value,
+                                }))
+                              }
+                              placeholder="Describe what you did (5–300 characters)"
+                              aria-label="Describe action performed"
+                            />
+                            <button
+                              className="button button-approve"
+                              type="button"
+                              disabled={busyActionId === accessRequest._id}
+                              onClick={() => logActiveAction(accessRequest)}
+                            >
+                              {busyActionId === accessRequest._id ? 'Logging…' : 'Log Action'}
+                            </button>
+                          </div>
+                          {actionFeedback[accessRequest._id] && (
+                            <div
+                              className={`feedback ${actionFeedback[accessRequest._id].type}`}
+                              role={actionFeedback[accessRequest._id].type === 'error' ? 'alert' : 'status'}
+                            >
+                              {actionFeedback[accessRequest._id].message}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {role === 'approver' && (canApprove || canRevoke) && (
                         <div className="decision-controls">

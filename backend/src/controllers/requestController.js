@@ -190,6 +190,147 @@ async function createRequest(req, res, next) {
   }
 }
 
+async function logRequestAction(req, res, next) {
+  try {
+    await expireStaleGrants();
+
+    if (req.actor.role !== 'developer') {
+      return sendError(res, 403, 'Only developers can log access actions');
+    }
+
+    const { id } = req.params;
+    if (!isValidObjectId(id)) {
+      return sendError(res, 400, 'Invalid request ID');
+    }
+
+    const actionNote =
+      typeof req.body?.actionNote === 'string'
+        ? req.body.actionNote.trim()
+        : '';
+    if (actionNote.length < 5 || actionNote.length > 300) {
+      return sendError(
+        res,
+        400,
+        'actionNote must be between 5 and 300 characters'
+      );
+    }
+
+    const actorEmail = req.actor.email.toLowerCase();
+    const existing = await AccessRequest.findById(id);
+    if (!existing) {
+      return sendError(res, 404, 'Access request not found');
+    }
+    if (existing.status !== 'active') {
+      return sendError(res, 409, 'Access request is not active');
+    }
+    if (existing.requesterEmail !== actorEmail) {
+      return sendError(
+        res,
+        403,
+        'You can only log actions for your own access request'
+      );
+    }
+
+    const now = new Date();
+    const request = await AccessRequest.findOneAndUpdate(
+      {
+        _id: id,
+        status: 'active',
+        requesterEmail: actorEmail,
+        expiresAt: { $gt: now },
+      },
+      {
+        $push: {
+          auditTrail: {
+            action: 'ACCESS_USED',
+            actor: req.actor.email,
+            timestamp: now,
+            note: actionNote,
+          },
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    if (!request) {
+      await expireStaleGrants();
+      const current = await AccessRequest.findById(id);
+      if (!current) {
+        return sendError(res, 404, 'Access request not found');
+      }
+      if (current.status !== 'active') {
+        return sendError(res, 409, 'Access request is not active');
+      }
+      if (current.requesterEmail !== actorEmail) {
+        return sendError(
+          res,
+          403,
+          'You can only log actions for your own access request'
+        );
+      }
+      return sendError(res, 409, 'Access request is not active');
+    }
+
+    await request.populate('resourceId', RESOURCE_FIELDS);
+    return res.json({ request });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function listAlerts(req, res, next) {
+  try {
+    await expireStaleGrants();
+
+    if (req.actor.role !== 'approver') {
+      return sendError(res, 403, 'Approver role required');
+    }
+
+    const pendingRequests = await AccessRequest.find({ status: 'pending' })
+      .populate('resourceId', RESOURCE_FIELDS)
+      .sort({ createdAt: -1 });
+    const pendingCritical = pendingRequests.filter((request) =>
+      ['prod', 'staging'].includes(request.resourceId?.environment)
+    );
+
+    const recentEvents = await AccessRequest.aggregate([
+      { $unwind: '$auditTrail' },
+      { $sort: { 'auditTrail.timestamp': -1 } },
+      { $limit: 10 },
+      {
+        $lookup: {
+          from: Resource.collection.name,
+          localField: 'resourceId',
+          foreignField: '_id',
+          as: 'resource',
+        },
+      },
+      {
+        $unwind: {
+          path: '$resource',
+          preserveNullAndEmptyArrays: true,
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          requestId: { $toString: '$_id' },
+          resourceName: { $ifNull: ['$resource.name', null] },
+          environment: { $ifNull: ['$resource.environment', null] },
+          action: '$auditTrail.action',
+          actor: '$auditTrail.actor',
+          timestamp: '$auditTrail.timestamp',
+          note: '$auditTrail.note',
+        },
+      },
+    ]);
+
+    return res.json({ pendingCritical, recentEvents });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 async function approveRequest(req, res, next) {
   try {
     await expireStaleGrants();
@@ -338,6 +479,8 @@ async function revokeRequest(req, res, next) {
 module.exports = {
   listRequests,
   createRequest,
+  logRequestAction,
+  listAlerts,
   approveRequest,
   denyRequest,
   revokeRequest,

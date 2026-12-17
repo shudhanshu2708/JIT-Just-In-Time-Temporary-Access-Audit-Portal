@@ -4,7 +4,14 @@ const auditTrailSchema = new mongoose.Schema(
   {
     action: {
       type: String,
-      enum: ['REQUESTED', 'APPROVED', 'DENIED', 'REVOKED', 'EXPIRED'],
+      enum: [
+        'REQUESTED',
+        'APPROVED',
+        'DENIED',
+        'REVOKED',
+        'EXPIRED',
+        'ACCESS_USED',
+      ],
     },
     actor: {
       type: String,

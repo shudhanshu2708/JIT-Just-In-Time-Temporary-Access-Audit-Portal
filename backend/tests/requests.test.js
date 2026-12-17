@@ -226,6 +226,54 @@ test('POST /api/requests blocks duplicate pending and active requests', async ()
   assert.equal((await postRequest(activeEmail, { resource })).status, 409);
 });
 
+test('developers can log actions on their own active requests only', async () => {
+  const ownerEmail = testEmail('action-owner');
+  const created = await postRequest(ownerEmail, { durationMinutes: 20 });
+  const approverEmail = testEmail('action-approver');
+  const approved = await request(app)
+    .patch(`/api/requests/${created.body.request._id}/approve`)
+    .set(actorHeaders(approverEmail, 'approver'));
+  assert.equal(approved.status, 200);
+
+  const logged = await request(app)
+    .post(`/api/requests/${created.body.request._id}/actions`)
+    .set(actorHeaders(ownerEmail))
+    .send({ actionNote: '  Read the deployment logs.  ' });
+  assert.equal(logged.status, 200);
+  assert.equal(logged.body.request.resourceId.name, 'dev-app-logs');
+  assert.equal(logged.body.request.auditTrail.at(-1).action, 'ACCESS_USED');
+  assert.equal(logged.body.request.auditTrail.at(-1).actor, ownerEmail);
+  assert.equal(
+    logged.body.request.auditTrail.at(-1).note,
+    'Read the deployment logs.'
+  );
+
+  const approverAction = await request(app)
+    .post(`/api/requests/${created.body.request._id}/actions`)
+    .set(actorHeaders(approverEmail, 'approver'))
+    .send({ actionNote: 'Reviewed the deployment logs.' });
+  assert.equal(approverAction.status, 403);
+
+  const differentDeveloperAction = await request(app)
+    .post(`/api/requests/${created.body.request._id}/actions`)
+    .set(actorHeaders(testEmail('other-action-developer')))
+    .send({ actionNote: 'Read the deployment logs.' });
+  assert.equal(differentDeveloperAction.status, 403);
+
+  const pending = await postRequest(testEmail('pending-action'));
+  const inactiveAction = await request(app)
+    .post(`/api/requests/${pending.body.request._id}/actions`)
+    .set(actorHeaders(testEmail('pending-action')))
+    .send({ actionNote: 'Read the deployment logs.' });
+  assert.equal(inactiveAction.status, 409);
+
+  const invalidNote = await request(app)
+    .post(`/api/requests/${created.body.request._id}/actions`)
+    .set(actorHeaders(ownerEmail))
+    .send({ actionNote: '  abc  ' });
+  assert.equal(invalidNote.status, 400);
+});
+
 test('PATCH /api/requests/:id/approve enforces approver role and prevents self-approval', async () => {
   const created = await postRequest(testEmail('non-approver'));
   const nonApprover = await request(app)
@@ -405,4 +453,106 @@ test('GET /api/requests filters statuses, summarizes counts, and expires stale g
     expiredStale.auditTrail.at(-1).note,
     'Access grant automatically expired after duration elapsed.'
   );
+});
+
+test('GET /api/requests/alerts returns high-risk pending requests and latest audit events', async () => {
+  const prodResource = await Resource.findOne({ environment: 'prod' });
+  const stagingResource = await Resource.findOne({ environment: 'staging' });
+  const devResource = await Resource.findOne({ environment: 'dev' });
+  const baseTime = Date.UTC(2090, 0, 1);
+  const prodPending = await createStoredRequest(
+    testEmail('alert-prod-pending'),
+    prodResource,
+    { createdAt: new Date(baseTime + 2 * 24 * 60 * 60 * 1000) }
+  );
+  const stagingPending = await createStoredRequest(
+    testEmail('alert-staging-pending'),
+    stagingResource,
+    { createdAt: new Date(baseTime + 24 * 60 * 60 * 1000) }
+  );
+  const devPending = await createStoredRequest(
+    testEmail('alert-dev-pending'),
+    devResource
+  );
+
+  const actionTypes = [
+    'REQUESTED',
+    'APPROVED',
+    'DENIED',
+    'REVOKED',
+    'EXPIRED',
+    'ACCESS_USED',
+    'REQUESTED',
+    'APPROVED',
+    'DENIED',
+    'REVOKED',
+    'EXPIRED',
+    'ACCESS_USED',
+  ];
+  const eventResources = [devResource, prodResource, stagingResource];
+  const eventDocuments = await AccessRequest.insertMany(
+    eventResources.map((resource, groupIndex) => ({
+      requesterEmail: testEmail(`alert-events-${groupIndex}`),
+      resourceId: resource._id,
+      reason: TEST_REASON,
+      durationMinutes: 5,
+      status: 'expired',
+      auditTrail: actionTypes
+        .slice(groupIndex * 4, (groupIndex + 1) * 4)
+        .map((action, eventIndex) => {
+          const index = groupIndex * 4 + eventIndex;
+          return {
+            action,
+            actor: testEmail(`event-actor-${index}`),
+            timestamp: new Date(baseTime + index * 1000),
+            note: `event-${index}`,
+          };
+        }),
+    }))
+  );
+  const eventRequestByIndex = new Map(
+    eventDocuments.flatMap((document, groupIndex) =>
+      Array.from({ length: 4 }, (_, eventIndex) => [
+        groupIndex * 4 + eventIndex,
+        document,
+      ])
+    )
+  );
+
+  const deniedForDeveloper = await request(app)
+    .get('/api/requests/alerts')
+    .set(actorHeaders(testEmail('alert-developer')));
+  assert.equal(deniedForDeveloper.status, 403);
+
+  const response = await request(app)
+    .get('/api/requests/alerts')
+    .set(actorHeaders(testEmail('alert-lead'), 'approver'));
+  assert.equal(response.status, 200);
+
+  const pendingIds = response.body.pendingCritical.map(({ _id }) => _id);
+  assert.ok(pendingIds.includes(prodPending._id.toString()));
+  assert.ok(pendingIds.includes(stagingPending._id.toString()));
+  assert.ok(!pendingIds.includes(devPending._id.toString()));
+  assert.ok(
+    pendingIds.indexOf(prodPending._id.toString()) <
+      pendingIds.indexOf(stagingPending._id.toString())
+  );
+
+  const recentEvents = response.body.recentEvents;
+  assert.equal(recentEvents.length, 10);
+  assert.deepEqual(
+    recentEvents.map(({ note }) => note),
+    Array.from({ length: 10 }, (_, index) => `event-${11 - index}`)
+  );
+  for (const event of recentEvents) {
+    const index = Number(event.note.slice('event-'.length));
+    const sourceRequest = eventRequestByIndex.get(index);
+    const sourceResource = eventResources[Math.floor(index / 4)];
+    assert.equal(event.requestId, sourceRequest._id.toString());
+    assert.equal(event.resourceName, sourceResource.name);
+    assert.equal(event.environment, sourceResource.environment);
+    assert.equal(event.action, actionTypes[index]);
+    assert.equal(event.actor, testEmail(`event-actor-${index}`));
+    assert.equal(Date.parse(event.timestamp), baseTime + index * 1000);
+  }
 });

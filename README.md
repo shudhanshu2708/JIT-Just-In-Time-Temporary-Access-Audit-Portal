@@ -1,173 +1,161 @@
 # Just-In-Time (JIT) Temporary Access & Audit Portal
 
-A full-stack MERN portal built to manage **time-bound, auditable temporary access** to `dev`, `staging`, and `prod` resources. Instead of giving developers standing permissions to sensitive environments, this portal enforces strict **request -> approve -> use (logged) -> revoke/auto-expire** workflows with an immutable-style audit trail and real-time lead visibility.
+A lightweight portal for requesting, approving, and auditing temporary access to infrastructure resources.
 
----
+## Project Overview
 
-## 1. What It Solves & How It Works
+The portal makes access time-bound and reviewable instead of relying on standing privileges. Developers request a resource and duration; approvers review the request; active sessions and every state change are recorded in an audit trail.
 
-Permanent standing access to production databases or sensitive namespaces is a major security risk. This portal replaces standing privileges with a controlled **Just-In-Time (JIT)** lifecycle:
+Key security and audit invariants:
 
-1. **Request (`developer`):** A developer submits a temporary access request for a specific resource, specifying a bounded duration (within the resource's `maxDurationMinutes`) and a clear business reason.
-2. **Review (`approver`):** A lead/approver reviews pending requests—with **Critical (`prod`)** and **High (`staging`)** risk requests highlighted in the **Lead Alerts & Activity Feed**—and can **Approve** or **Deny** with an optional decision note. Self-approval is blocked.
-3. **Active Session & Action Logging (`developer`):** Once approved, the grant stays `active` until `expiresAt`. During this active window, the owning developer can log `ACCESS_USED` entries describing actions performed.
-4. **Revocation or Auto-Expiry:** Approvers can immediately **Revoke** an active grant at any time. If the window lapses, the backend's lazy-expiry mechanism automatically transitions stale `active` grants to `expired` and records an `EXPIRED` audit entry.
+- Only developers can create requests or log activity for their own active grant.
+- Approvers cannot approve their own requests.
+- Approval, denial, and revocation use conditional atomic state transitions.
+- Duplicate pending or active requests for the same requester and resource are blocked.
+- Requested duration must be at least five minutes and cannot exceed the resource's `maxDurationMinutes`.
+- Expired active grants are lazily marked expired when request handlers run, with an audit event.
+- Production resources are marked **Critical**, staging **High**, and development **Standard** in the UI.
+- Developers can log `ACCESS_USED` audit events during their active access window.
+- Approvers have a Lead Alerts & Activity Feed for pending high-risk requests and recent audit events.
 
----
+The actor headers used by this demo are client-supplied identity context, not production authentication. Replace them with a trusted identity provider before deploying the portal for real access control.
 
-## 2. Security Guardrails & Core Invariants
+## Tech Stack
 
-- **Developer-Only Request Creation:** Only actors with `x-actor-role: developer` can create access requests (`approver` receives `403 Forbidden`).
-- **No Self-Approval:** An actor cannot approve their own request (`requesterEmail === actor.email` returns `403 Forbidden`).
-- **Duplicate Request Blocking:** Prevents a developer from holding duplicate `pending` or `active` requests for the same resource (`409 Conflict`).
-- **Strict Input & Duration Validation:** Enforces valid MongoDB `ObjectId`, minimum reason length (`>= 10` chars), integer `durationMinutes >= 5`, and resource-level `maxDurationMinutes` (`400 Bad Request`).
-- **Atomic State Transitions:** Only allows valid transitions (`pending` -> `active` / `denied`, `active` -> `revoked` / `expired`). Invalid transitions return `409 Conflict`.
-- **Automatic Lazy Expiration:** Stale `active` grants (`expiresAt <= now`) automatically expire on read/action checks, appending an `EXPIRED` audit entry.
-- **Environment Risk Tagging:** Resources are ordered `dev` -> `staging` -> `prod` and badged as **Standard** (`dev`), **High** (`staging`), or **Critical** (`prod`).
-- **Immutable-Style Audit Trail:** Every lifecycle event (`REQUESTED`, `APPROVED`, `DENIED`, `REVOKED`, `EXPIRED`, `ACCESS_USED`) is recorded with `actor`, `timestamp`, and `note`.
+- Node.js, Express
+- MongoDB, Mongoose
+- React, Vite
+- Node.js built-in `node:test` and `node:assert/strict` (Supertest for HTTP integration tests)
 
----
-
-## 3. Tech Stack
-
-- **Backend:** Node.js, Express, MongoDB, Mongoose
-- **Frontend:** React 19, Vite 8
-- **Testing:** Node.js built-in test runner (`node:test`, `node:assert/strict`)
-- **Tooling:** Git, GitHub, ESLint, Code0
-
----
-
-## 4. Project Structure
+## Project Structure
 
 ```text
-jit-access-portal/
-├── backend/
-│   ├── src/
-│   │   ├── config/          # DB connection & starter resource seeding
-│   │   ├── controllers/     # Resource & request lifecycle controllers
-│   │   ├── middleware/      # Actor header parsing & error handling
-│   │   ├── models/          # Resource & AccessRequest Mongoose schemas
-│   │   ├── routes/          # Express route definitions
-│   │   └── app.js           # Express app setup
-│   ├── tests/
-│   │   └── requests.test.js # Integration tests (node:test)
-│   ├── .env.example
-│   ├── package.json
-│   └── server.js
-├── frontend/
-│   ├── src/
-│   │   ├── api/             # API client with actor headers
-│   │   ├── components/      # Request form, queue, audit trail, lead alerts
-│   │   ├── App.jsx
-│   │   └── main.jsx
-│   └── package.json
-├── .gitignore
-└── README.md
+backend/
+  server.js
+  .env.example
+  src/
+    app.js
+    config/          # MongoDB connection and idempotent resource seeding
+    controllers/    # Resource and access-request handlers
+    middleware/     # Actor context and error handling
+    models/          # Resource and access-request schemas
+    routes/          # Express API routes
+  tests/
+    requests.test.js
+frontend/
+  index.html
+  vite.config.js
+  src/
+    App.jsx
+    App.css
+    index.css
 ```
 
----
+## Quick Start
 
-## 5. How to Run Locally
+### Backend
 
-### Prerequisites
-- Node.js (v18+ recommended for `node:test` and built-in `fetch`)
-- MongoDB (local instance or MongoDB Atlas URI)
+Requirements: Node.js, npm, and a running MongoDB instance. By default, the backend connects to `mongodb://127.0.0.1:27017/jit_access_portal`.
 
-### Step 1: Clone & Start Backend
-
-```bash
-git clone [https://github.com/shudhanshu2708/JIT-Just-In-Time-Temporary-Access-Audit-Portal.git](https://github.com/shudhanshu2708/JIT-Just-In-Time-Temporary-Access-Audit-Portal.git)
-cd JIT-Just-In-Time-Temporary-Access-Audit-Portal/backend
-npm install
-```
-
-Create `backend/.env` based on `backend/.env.example`:
-
-```env
-PORT=5000
-MONGO_URI=mongodb://127.0.0.1:27017/jit_access_portal
-```
-
-Start the API server (automatically connects to MongoDB and seeds starter resources):
-
-```bash
-npm run dev
-# or for production:
-npm start
-```
-
-Verify health endpoint: `http://localhost:5000/api/health`
-
-### Step 2: Run Automated Backend Tests
-
-```bash
+```sh
 cd backend
+cp .env.example .env
+npm install
+npm run dev
+```
+
+The server seeds the starter resources on startup and listens on port `5000` by default. To run it without the development watcher, use `npm start`. Run the integration tests with:
+
+```sh
 npm test
 ```
 
-Runs the full `node:test` integration suite covering health checks, resource ordering, validation, duplicate blocking, RBAC/self-approval enforcement, approve/deny/revoke transitions, filtering, summary counts, stale-grant auto-expiry, `ACCESS_USED` logging, and Lead Alerts.
+The backend `.env` supports `PORT`, `MONGODB_URI`, and `CLIENT_ORIGIN`.
 
-### Step 3: Start Frontend
+### Frontend
 
-In a second terminal:
+In another terminal:
 
-```bash
+```sh
 cd frontend
 npm install
 npm run dev
 ```
 
-Open the URL printed by Vite (typically `http://localhost:5173`).
+Vite serves the UI at `http://localhost:5173`. The frontend calls `http://localhost:5000/api` by default. Set `VITE_API_URL` to override the API base URL, for example `VITE_API_URL=https://api.example.test/api`. Create a production bundle with:
 
-> Optional: Set `VITE_API_URL` in `frontend/.env` if your backend runs on a URL other than `http://localhost:5000/api`.
-
-To run lint and production build verification:
-
-```bash
-npm run lint
+```sh
 npm run build
 ```
 
----
+## API Endpoints
 
-## 6. API Endpoints
+All endpoints are under `/api`. Requests use the `x-actor-role` and `x-actor-email` headers described below.
 
-| Method | Endpoint | Allowed Role | Description |
-| --- | --- | --- | --- |
-| `GET` | `/api/health` | Public | API health check |
-| `GET` | `/api/resources` | Public | List seeded resources ordered `dev` -> `staging` -> `prod`, then name |
-| `GET` | `/api/requests` | Public | List requests (`?status=pending\|active\|closed\|denied\|expired\|revoked`), triggers lazy expiry, and returns `{ pending, active, closed }` summary |
-| `GET` | `/api/requests/alerts` | Approver | Returns `pendingCritical` (`prod`/`staging` pending requests) and latest 10 `recentEvents` |
-| `POST` | `/api/requests` | Developer | Create a new `pending` temporary access request |
-| `PATCH` | `/api/requests/:id/approve` | Approver | Approve a `pending` request (sets `approvedAt` & `expiresAt`; blocks self-approval) |
-| `PATCH` | `/api/requests/:id/deny` | Approver | Deny a `pending` request with optional note |
-| `PATCH` | `/api/requests/:id/revoke` | Approver | Revoke an `active` request immediately and update `expiresAt` |
-| `POST` | `/api/requests/:id/actions` | Developer (owner) | Log an `ACCESS_USED` audit entry on the requester's own `active` grant |
+| Method and path | Access | Description |
+| --- | --- | --- |
+| `GET /api/health` | Any actor | Health status for the API. |
+| `GET /api/resources` | Any actor | List resources, ordered by environment and name. |
+| `GET /api/requests?status=all` | Any actor | List requests and summary counts (`pending`, `active`, `closed`). Status filters: `all`, `pending`, `active`, `denied`, `expired`, `revoked`, `closed`. |
+| `GET /api/requests/alerts` | Approver | Return `pendingCritical` (pending staging/production requests) and the latest 10 `recentEvents`. |
+| `POST /api/requests` | Developer | Create a pending request. Body: `resourceId`, `durationMinutes`, `reason`. |
+| `PATCH /api/requests/:id/approve` | Approver | Approve a pending request; the approver cannot be its requester. |
+| `PATCH /api/requests/:id/deny` | Approver | Deny a pending request. |
+| `PATCH /api/requests/:id/revoke` | Approver | Revoke an active grant. |
+| `POST /api/requests/:id/actions` | Owning developer with active grant | Add an `ACCESS_USED` audit event. Body: `actionNote` (5-300 trimmed characters). |
 
-### Actor Headers (Simulated RBAC)
+Approval, denial, and revocation accept an optional `note`. Invalid input returns `400`; missing resources or requests return `404`; invalid state transitions and duplicate active/pending requests return `409`; role or ownership violations return `403`.
 
-Every API request identifies the current actor using custom headers:
+## Role Headers & Demo Walkthrough
 
-- **Developer:**
-  - `x-actor-role: developer`
-  - `x-actor-email: dev@company.com`
-- **Approver:**
-  - `x-actor-role: approver`
-  - `x-actor-email: lead@company.com`
+For local development, set the actor identity on each API request:
 
----
+```sh
+# Developer identity
+curl -H "x-actor-role: developer" \
+     -H "x-actor-email: dev@company.com" \
+     http://localhost:5000/api/resources
 
-## 7. Quick Demo Walkthrough
+# Approver identity
+curl -H "x-actor-role: approver" \
+     -H "x-actor-email: lead@company.com" \
+     http://localhost:5000/api/requests/alerts
+```
 
-1. **Developer Request:** Select role `developer` (`dev@company.com`), pick a resource (e.g., `prod-readonly-db` or `dev-app-logs`), enter duration and reason (`>= 10` characters), and submit. Status becomes `pending` with a `REQUESTED` audit entry.
-2. **Guardrail Verification:** Switch to `approver` (`lead@company.com`)—the Request Access form is restricted for approvers, and the **Lead Alerts & Activity Feed** highlights pending Critical/High-Risk requests.
-3. **Approve & Log Action:** Approve the request as `lead@company.com`. Switch back to `dev@company.com` and use **Log Action** to record an `ACCESS_USED` event while the grant is `active`.
-4. **Revoke / Auto-Expire & Audit:** Switch to `lead@company.com` to **Revoke** the active grant (or let `expiresAt` pass and click **Refresh** to trigger lazy expiry). Inspect the full `auditTrail` timeline.
+To try the workflow:
 
----
+1. As a developer, submit a request:
 
-## 8. Code0 Development Notes
+   ```sh
+   curl -X POST http://localhost:5000/api/requests \
+     -H "Content-Type: application/json" \
+     -H "x-actor-role: developer" \
+     -H "x-actor-email: dev@company.com" \
+     -d '{"resourceId":"<resource-id-from-get-resources>","durationMinutes":30,"reason":"Investigate a production deployment issue"}'
+   ```
 
-- Built incrementally with **Code0 Chat** in VS Code across backend architecture, integration tests (`node:test`), React/Vite frontend, RBAC & self-approval guardrails, and the **Lead Alerts & Activity Feed + `ACCESS_USED`** audit upgrade.
-- Resolved an initial Tasks-runner repository checkout issue by linking the GitHub `origin` remote and executing edits directly in Chat mode.
-- Excluded `.code0/`, `node_modules/`, and `backend/.env` from version control via `.gitignore`.
+2. As an approver, refresh the queue or Lead Alerts & Activity Feed, then approve the request using its returned ID:
+
+   ```sh
+   curl -X PATCH http://localhost:5000/api/requests/<request-id>/approve \
+     -H "Content-Type: application/json" \
+     -H "x-actor-role: approver" \
+     -H "x-actor-email: lead@company.com" \
+     -d '{"note":"Approved for incident investigation"}'
+   ```
+
+3. As the requesting developer, log work performed during the active window:
+
+   ```sh
+   curl -X POST http://localhost:5000/api/requests/<request-id>/actions \
+     -H "Content-Type: application/json" \
+     -H "x-actor-role: developer" \
+     -H "x-actor-email: dev@company.com" \
+     -d '{"actionNote":"Reviewed deployment logs and confirmed the failing job"}'
+   ```
+
+The portal records these events in the request's audit trail and exposes recent events to approvers.
+
+## Code0 Development Notes
+
+Code0 Chat was used iteratively to build the backend foundation (Mongoose models, MongoDB setup and seeding, middleware, controllers, and routes), then add integration coverage and the React/Vite interface. Follow-up work added the developer-only request guard and self-approval protection, then expanded the audit model and API for active-session `ACCESS_USED` events and the Lead Alerts & Activity Feed. An initial repository-check blocker was resolved by linking the GitHub remote and continuing directly in Chat mode.
