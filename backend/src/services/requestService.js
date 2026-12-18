@@ -76,6 +76,7 @@ async function createRequest(actor, body = {}) {
   if (actor.role !== 'developer') {
     throw requestError(403, 'Only developers can create access requests');
   }
+  const actorEmail = actor.email.trim().toLowerCase();
   if (!isValidObjectId(body.resourceId)) {
     throw requestError(400, 'Invalid resourceId');
   }
@@ -96,7 +97,7 @@ async function createRequest(actor, body = {}) {
   }
 
   const duplicate = await AccessRequest.exists({
-    requesterEmail: actor.email,
+    requesterEmail: actorEmail,
     resourceId: resource._id,
     status: { $in: ['pending', 'active'] },
   });
@@ -109,12 +110,12 @@ async function createRequest(actor, body = {}) {
 
   const now = new Date();
   const request = await AccessRequest.create({
-    requesterEmail: actor.email,
+    requesterEmail: actorEmail,
     resourceId: resource._id,
     reason,
     durationMinutes,
     status: 'pending',
-    auditTrail: [buildAuditEntry('REQUESTED', actor.email, reason, now)],
+    auditTrail: [buildAuditEntry('REQUESTED', actorEmail, reason, now)],
   });
   await request.populate('resourceId', RESOURCE_FIELDS);
   return { request };
@@ -132,7 +133,7 @@ async function logRequestAction(id, actor, actionNote) {
     throw requestError(400, 'actionNote must be between 5 and 300 characters');
   }
 
-  const actorEmail = actor.email.toLowerCase();
+  const actorEmail = actor.email.trim().toLowerCase();
   const existing = await AccessRequest.findById(id);
   if (!existing) throw requestError(404, 'Access request not found');
   if (existing.status !== 'active') {
@@ -152,7 +153,7 @@ async function logRequestAction(id, actor, actionNote) {
     },
     {
       $push: {
-        auditTrail: buildAuditEntry('ACCESS_USED', actor.email, note, now),
+        auditTrail: buildAuditEntry('ACCESS_USED', actorEmail, note, now),
       },
     },
     { returnDocument: 'after' }
@@ -247,6 +248,7 @@ async function transitionRequest(action, id, actor, note) {
   if (actor.role !== transition.role) {
     throw requestError(403, 'Approver role required');
   }
+  const actorEmail = actor.email.trim().toLowerCase();
   if (!isValidObjectId(id)) throw requestError(400, 'Invalid request ID');
 
   const existing = await AccessRequest.findById(id);
@@ -254,12 +256,12 @@ async function transitionRequest(action, id, actor, note) {
   if (existing.status !== transition.from) {
     throw requestError(409, `Access request is not ${transition.message}`);
   }
-  if (action === 'approve' && existing.requesterEmail === actor.email) {
+  if (action === 'approve' && existing.requesterEmail === actorEmail) {
     throw requestError(403, 'You cannot approve your own request');
   }
 
   const now = new Date();
-  const fields = { status: transition.to, reviewedBy: actor.email };
+  const fields = { status: transition.to, reviewedBy: actorEmail };
   if (action === 'approve') {
     fields.approvedAt = now;
     fields.expiresAt = new Date(
@@ -270,7 +272,8 @@ async function transitionRequest(action, id, actor, note) {
   }
 
   const query = { _id: id, status: transition.from };
-  if (action === 'approve') query.requesterEmail = { $ne: actor.email };
+  if (action === 'approve') query.requesterEmail = { $ne: actorEmail };
+  if (action === 'revoke') query.expiresAt = { $gt: now };
 
   // The status predicate prevents concurrent reviewers from applying the same transition.
   const request = await AccessRequest.findOneAndUpdate(
@@ -280,7 +283,7 @@ async function transitionRequest(action, id, actor, note) {
       $push: {
         auditTrail: buildAuditEntry(
           transition.auditAction,
-          actor.email,
+          actorEmail,
           sanitizeNote(note),
           now
         ),
@@ -292,7 +295,7 @@ async function transitionRequest(action, id, actor, note) {
   if (!request) {
     const current = await AccessRequest.findById(id);
     if (!current) throw requestError(404, 'Access request not found');
-    if (action === 'approve' && current.requesterEmail === actor.email) {
+    if (action === 'approve' && current.requesterEmail === actorEmail) {
       throw requestError(403, 'You cannot approve your own request');
     }
     throw requestError(409, `Access request is not ${transition.message}`);

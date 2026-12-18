@@ -9,7 +9,9 @@ function attachActor(req, res, next) {
   const emailHeader = req.get('x-actor-email');
   const role = roleHeader === undefined ? DEFAULT_ACTOR.role : roleHeader.trim();
   const email =
-    emailHeader === undefined ? DEFAULT_ACTOR.email : emailHeader.trim();
+    emailHeader === undefined
+      ? DEFAULT_ACTOR.email
+      : emailHeader.trim().toLowerCase();
 
   if (!['developer', 'approver'].includes(role)) {
     return res.status(400).json({ error: 'Invalid actor role' });

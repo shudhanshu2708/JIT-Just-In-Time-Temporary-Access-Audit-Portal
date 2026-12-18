@@ -217,6 +217,7 @@ test('POST /api/requests blocks duplicate pending and active requests', async ()
   const pendingEmail = testEmail('duplicate-pending');
   assert.equal((await postRequest(pendingEmail, { resource })).status, 201);
   assert.equal((await postRequest(pendingEmail, { resource })).status, 409);
+  assert.equal((await postRequest(pendingEmail.toUpperCase(), { resource })).status, 409);
 
   const activeEmail = testEmail('duplicate-active');
   await createStoredRequest(activeEmail, resource, {
@@ -224,6 +225,13 @@ test('POST /api/requests blocks duplicate pending and active requests', async ()
     expiresAt: new Date(Date.now() + 60_000),
   });
   assert.equal((await postRequest(activeEmail, { resource })).status, 409);
+  const mixedCaseActiveEmail = activeEmail
+    .replace('jit-test-', 'Jit-Test-')
+    .replace('@example.com', '@Example.com');
+  assert.equal(
+    (await postRequest(mixedCaseActiveEmail, { resource })).status,
+    409
+  );
 });
 
 test('developers can log actions on their own active requests only', async () => {
@@ -274,6 +282,28 @@ test('developers can log actions on their own active requests only', async () =>
   assert.equal(invalidNote.status, 400);
 });
 
+test('expired grants cannot receive ACCESS_USED actions', async () => {
+  const resource = await Resource.findOne({ name: 'dev-app-logs' });
+  const ownerEmail = testEmail('expired-action-owner');
+  const expired = await createStoredRequest(ownerEmail, resource, {
+    status: 'active',
+    expiresAt: new Date(Date.now() - 1_000),
+  });
+
+  const response = await request(app)
+    .post(`/api/requests/${expired._id}/actions`)
+    .set(actorHeaders(ownerEmail.toUpperCase()))
+    .send({ actionNote: 'This action should not be accepted.' });
+
+  assert.equal(response.status, 409);
+  const unchanged = await AccessRequest.findById(expired._id);
+  assert.equal(unchanged.status, 'expired');
+  assert.equal(
+    unchanged.auditTrail.some(({ action }) => action === 'ACCESS_USED'),
+    false
+  );
+});
+
 test('PATCH /api/requests/:id/approve enforces approver role and prevents self-approval', async () => {
   const created = await postRequest(testEmail('non-approver'));
   const nonApprover = await request(app)
@@ -283,10 +313,16 @@ test('PATCH /api/requests/:id/approve enforces approver role and prevents self-a
 
   const requester = testEmail('self-approval');
   const selfRequest = await postRequest(requester);
-  const selfApproval = await request(app)
-    .patch(`/api/requests/${selfRequest.body.request._id}/approve`)
-    .set(actorHeaders(requester, 'approver'));
-  assert.equal(selfApproval.status, 403);
+  const mixedCaseRequester = requester
+    .replace('jit-test-', 'Jit-Test-')
+    .replace('@example.com', '@Example.com');
+
+  for (const approverEmail of [requester.toUpperCase(), mixedCaseRequester]) {
+    const selfApproval = await request(app)
+      .patch(`/api/requests/${selfRequest.body.request._id}/approve`)
+      .set(actorHeaders(approverEmail, 'approver'));
+    assert.equal(selfApproval.status, 403);
+  }
 });
 
 test('PATCH /api/requests/:id/approve activates pending requests and records approval', async () => {
@@ -380,6 +416,52 @@ test('deny and revoke transitions record audit entries and reject invalid transi
     .patch(`/api/requests/${stillPending.body.request._id}/revoke`)
     .set(actorHeaders(approverEmail, 'approver'));
   assert.equal(invalidRevoke.status, 409);
+});
+
+test('revoke rejects a grant that expires after the stale-grant sweep', async () => {
+  const resource = await Resource.findOne({ name: 'dev-app-logs' });
+  const approverEmail = testEmail('expiry-race-approver');
+  const active = await createStoredRequest(testEmail('expiry-race-owner'), resource, {
+    status: 'active',
+    expiresAt: new Date(Date.now() + 60_000),
+  });
+  const findOneAndUpdateDescriptor = Object.getOwnPropertyDescriptor(
+    AccessRequest,
+    'findOneAndUpdate'
+  );
+  const originalFindOneAndUpdate = AccessRequest.findOneAndUpdate;
+
+  AccessRequest.findOneAndUpdate = async function (...args) {
+    await AccessRequest.updateOne(
+      { _id: active._id, status: 'active' },
+      { $set: { expiresAt: new Date(Date.now() - 1_000) } }
+    );
+    return originalFindOneAndUpdate.call(this, ...args);
+  };
+
+  try {
+    const response = await request(app)
+      .patch(`/api/requests/${active._id}/revoke`)
+      .set(actorHeaders(approverEmail, 'approver'));
+
+    assert.equal(response.status, 409);
+    const unchanged = await AccessRequest.findById(active._id);
+    assert.equal(unchanged.status, 'active');
+    assert.equal(
+      unchanged.auditTrail.some(({ action }) => action === 'REVOKED'),
+      false
+    );
+  } finally {
+    if (findOneAndUpdateDescriptor) {
+      Object.defineProperty(
+        AccessRequest,
+        'findOneAndUpdate',
+        findOneAndUpdateDescriptor
+      );
+    } else {
+      delete AccessRequest.findOneAndUpdate;
+    }
+  }
 });
 
 test('GET /api/requests filters statuses, summarizes counts, and expires stale grants', async () => {

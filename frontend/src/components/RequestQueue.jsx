@@ -67,7 +67,7 @@ function AuditTrail({ entries = [] }) {
   )
 }
 
-function RequestCard({ request, role, email, onRefresh }) {
+function RequestCard({ request, role, email, onRefresh, stale }) {
   const [decisionNote, setDecisionNote] = useState('')
   const [actionNote, setActionNote] = useState('')
   const [error, setError] = useState('')
@@ -184,7 +184,7 @@ function RequestCard({ request, role, email, onRefresh }) {
               placeholder="Describe what you did (5–300 characters)"
               aria-label="Describe action performed"
             />
-            <button className="button button-approve" type="button" disabled={busy} onClick={logAction}>
+            <button className="button button-approve" type="button" disabled={busy || stale} onClick={logAction}>
               {busy ? 'Logging…' : 'Log Action'}
             </button>
           </div>
@@ -205,16 +205,16 @@ function RequestCard({ request, role, email, onRefresh }) {
           <div className="decision-buttons">
             {canApprove && (
               <>
-                <button className="button button-approve" type="button" disabled={busy} onClick={() => submitDecision('approve')}>
+                <button className="button button-approve" type="button" disabled={busy || stale} onClick={() => submitDecision('approve')}>
                   Approve
                 </button>
-                <button className="button button-deny" type="button" disabled={busy} onClick={() => submitDecision('deny')}>
+                <button className="button button-deny" type="button" disabled={busy || stale} onClick={() => submitDecision('deny')}>
                   Deny
                 </button>
               </>
             )}
             {canRevoke && (
-              <button className="button button-deny" type="button" disabled={busy} onClick={() => submitDecision('revoke')}>
+              <button className="button button-deny" type="button" disabled={busy || stale} onClick={() => submitDecision('revoke')}>
                 Revoke
               </button>
             )}
@@ -248,6 +248,7 @@ export default function RequestQueue({
   requests,
   loading,
   error,
+  stale,
   filter,
   onFilterChange,
   onRefresh,
@@ -287,6 +288,11 @@ export default function RequestQueue({
         </div>
 
         {error && <div className="feedback error" role="alert">{error}</div>}
+        {stale && (
+          <div className="feedback error" role="status">
+            Request data may be stale. Actions are disabled until a refresh succeeds.
+          </div>
+        )}
         {loading ? (
           <div className="queue-message"><span className="loader" />Loading access activity…</div>
         ) : requests.length === 0 ? (
@@ -304,6 +310,7 @@ export default function RequestQueue({
                 role={role}
                 email={email}
                 onRefresh={onRefresh}
+                stale={stale}
               />
             ))}
           </div>

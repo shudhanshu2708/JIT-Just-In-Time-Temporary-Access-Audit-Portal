@@ -155,6 +155,7 @@ docker run -d --name jit-mongo -p 27017:27017 mongo:7
 ```bash
 cd backend
 npm install
+<<<<<<< Updated upstream
 ```
 
 Copy `.env.example` to `.env`:
@@ -176,6 +177,15 @@ CLIENT_ORIGIN=http://localhost:5173
 ### 4. Install Frontend Dependencies
 ```bash
 cd ../frontend
+=======
+Create backend/.env from backend/.env.example:Code snippetPORT=5000
+MONGODB_URI=mongodb://127.0.0.1:27017/jit_access_portal
+Start the API server (automatically connects to MongoDB and seeds starter resources):Bashnpm run dev
+# or for production: npm start
+Verify health: http://localhost:5000/api/healthStep 2: Run Backend Automated TestsBashcd backend
+npm test
+Covers health checks, resource ordering, input validation, duplicate blocking, RBAC/self-approval guards, approve/deny/revoke state transitions, status filtering, summary counts, automatic stale-grant expiry, ACCESS_USED action logging, and Lead Alerts.Step 3: Start FrontendIn a second terminal:Bashcd jit-access-portal/frontend
+>>>>>>> Stashed changes
 npm install
 ```
 

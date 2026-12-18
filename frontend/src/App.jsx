@@ -16,11 +16,13 @@ export default function App() {
   const [summary, setSummary] = useState(EMPTY_SUMMARY)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [stale, setStale] = useState(false)
 
   useEffect(() => {
     let active = true
     setLoading(true)
     setError('')
+    setStale(true)
     const query = new URLSearchParams({ status: filter })
 
     jitRequest(`/requests?${query}`, { role, email })
@@ -28,6 +30,7 @@ export default function App() {
         if (!active) return
         setRequests(data.requests || [])
         setSummary(data.summary || EMPTY_SUMMARY)
+        setStale(false)
       })
       .catch((requestError) => {
         if (active) setError(requestError.message)
@@ -100,6 +103,7 @@ export default function App() {
             requests={requests}
             loading={loading}
             error={error}
+            stale={stale}
             filter={filter}
             onFilterChange={setFilter}
             onRefresh={refresh}
