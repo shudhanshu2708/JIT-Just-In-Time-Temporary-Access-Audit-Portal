@@ -28,10 +28,11 @@ Instead of giving developers permanent access to sensitive environments (such as
 
 ### Enforced Validation & Security Guardrails
 - **Role-Based Access Control (`403`)**: Only `developer` actors can create requests or log usage actions; only `approver` actors can view alerts, approve, deny, or revoke.
-- **No Self-Approval (`403`)**: Enforced both in service validation and inside the MongoDB update predicate (`requesterEmail: { $ne: actor.email }`).
-- **Duplicate Prevention (`409`)**: Blocks creating a new request if the same developer already has a `pending` or `active` request for that resource.
-- **Atomic State Transitions (`409`)**: Uses conditional `findOneAndUpdate({ _id, status: expectedFrom })` so concurrent approve/deny/revoke calls cannot overwrite each other's transition.
+- **No Self-Approval (`403`)**: Actor emails are normalized (trimmed and lowercased) in `actor.js`, and self-approval is blocked both in service validation and inside the MongoDB update predicate (`requesterEmail: { $ne: actor.email }`).
+- **Duplicate Prevention (`409`)**: Blocks creating a new request if the same developer already has a `pending` or `active` request for that resource (case-insensitive via normalized emails).
+- **Atomic State Transitions (`409`)**: Uses conditional `findOneAndUpdate({ _id, status: expectedFrom })` (plus `expiresAt: { $gt: now }` on `revoke`) so concurrent calls cannot overwrite transitions and expired grants cannot be marked `revoked`.
 - **Active-Window Ownership Check (`403` / `409`)**: `POST /api/requests/:id/actions` atomically checks `requesterEmail`, `status: 'active'`, and `expiresAt: { $gt: now }`.
+- **Stale Queue Protection (UI)**: If a post-mutation queue refresh fails in `App.jsx`, the UI flags the data as stale and disables card actions in `RequestQueue.jsx` until a fresh fetch succeeds.
 - **Input & ID Validation (`400` / `404`)**: Validates MongoDB ObjectIds, integer duration bounds, reason/note lengths, status filters, and resource existence.
 
 ## 3. Technologies Used
@@ -60,6 +61,8 @@ The backend follows a layered **Routes → Controllers → Services → Models**
 jit-access-portal/
 ├── .gitignore
 ├── README.md
+├── docs/
+│   └── screenshots/
 ├── backend/
 │   ├── .env.example
 │   ├── package.json
@@ -209,16 +212,15 @@ With MongoDB running:
 cd backend
 npm test
 ```
-Runs `node --test tests/requests.test.js`. **Latest verified result: 20/20 passing** (14 top-level tests + 6 duration validation subtests, ~2.5s), covering:
+Runs `node --test tests/requests.test.js`. **Latest verified result: 22/22 passing**, covering:
 - API health check and seeded resource ordering
 - Request creation, RBAC rejection (`403`), input/duration validation (`400`), missing resource (`404`), excessive duration (`400`), and duplicate blocking (`409`)
+- Case-insensitive actor email normalization for duplicate blocking and self-approval guards
 - Developer-only ownership checks for `ACCESS_USED` logging
-- Approver-only transitions, self-approval blocking (`403`), and invalid transition rejection (`409`)
+- Approver-only transitions, self-approval blocking (`403`), invalid transition rejection (`409`), and post-expiry revoke rejection (`409`)
 - Deny/revoke audit trails, status filtering, dashboard summary aggregation, lazy auto-expiration, and high-risk alerts
 
 ## 7. Screenshots and Demonstration
-
-- **Demo Video (1–2 min walkthrough)**: [Add your unlisted YouTube / Google Drive link here]
 
 ### Developer Request View
 ![Developer request view](docs/screenshots/developer-view.png)
@@ -232,12 +234,12 @@ Runs `node --test tests/requests.test.js`. **Latest verified result: 20/20 passi
 ### Active Grant & Expanded Audit Trail
 ![Active grant and expanded audit trail](docs/screenshots/audit-trail.png)
 
-### Automated Integration Tests (20/20 Passing)
+### Automated Integration Tests (22/22 Passing)
 ![Backend integration tests passing](docs/screenshots/tests-passing.png)
 
 ## 8. AI Development Experience (Code0)
 
-The **Code0 VS Code Extension** was used throughout development as an iterative coding, refactoring, debugging, and understanding assistant. Instead of accepting generated changes blindly, every major change was checked by inspecting diffs, testing workflows manually in the browser, and running `npm test` against a live Dockerized MongoDB instance (`jit-mongo`).
+The **Code0 VS Code Extension** was used throughout development as an iterative coding, refactoring, debugging, review, and codebase-understanding assistant. Instead of accepting generated changes blindly, every major change was verified by inspecting diffs, testing workflows manually in the browser, and running `npm test` against a live Dockerized MongoDB instance (`jit-mongo`).
 
 One practical workflow lesson: when an earlier Code0 chat session retained stale context from before the repository was connected, switching to a fresh chat session with explicit file paths resolved the confusion cleanly.
 
@@ -250,22 +252,30 @@ One practical workflow lesson: when an earlier Code0 chat session retained stale
 
 ### Task 2: Lazy Auto-Expiration, Atomic Transitions & `ACCESS_USED` Logging
 - **How Code0 Helped**: Assisted in implementing `expireStaleGrants()` before read/write paths, conditional `findOneAndUpdate` predicates for `approve`/`deny`/`revoke`, and strict ownership + `expiresAt > now` checks inside `logRequestAction`.
-- **Independent Verification**: Verified edge cases in `backend/tests/requests.test.js` (`403` for non-owners/self-approval, `409` for invalid/expired states, `EXPIRED` audit entry creation) and confirmed all **20/20** test cases pass.
+- **Independent Verification**: Verified edge cases in `backend/tests/requests.test.js` (`403` for non-owners/self-approval, `409` for invalid/expired states, `EXPIRED` audit entry creation) and confirmed all automated test cases pass.
 - **Final Outcome**: Race-safe state transitions and chronological audit events (`REQUESTED`, `APPROVED`, `DENIED`, `ACCESS_USED`, `REVOKED`, `EXPIRED`) without an external cron scheduler.
 
 ### Task 3: Frontend Component & Styles Modularization
 - **How Code0 Helped**: Helped break the React UI into focused components (`ActorSwitcher.jsx`, `LeadAlertsFeed.jsx`, `RequestForm.jsx`, `RequestQueue.jsx`, `ResourceRisk.jsx`), centralize fetch/header handling in `frontend/src/api/jitApi.js`, and split CSS into `frontend/src/index.css` and `frontend/src/styles/{base.css, components.css, layout.css}`.
-- **Independent Verification**: Ran `npm run build` / `npm run dev` in `frontend/` and manually tested role switching, request submission, alerts feed updates, and error responses in the browser.
+- **Independent Verification**: Ran `npm run lint`, `npm run build`, and `npm run dev` in `frontend/` and manually tested role switching, request submission, alerts feed updates, and error responses in the browser.
 - **Final Outcome**: Maintainable modular React/CSS layout with centralized API calls and consistent error handling.
 
 ### Task 4: Test Verification, Root Cleanup & Session Context Recovery
 - **How Code0 Helped**: Helped verify integration test edge cases and organize the repository cleanly (keeping backend and frontend packages separated inside their own folders). When an earlier session referenced stale pre-connection workspace context, restarted with a fresh Code0 chat session.
-- **Independent Verification**: Ran `git ls-files` to align documentation with actual tracked files and confirmed `cd backend && npm test` passes **20/20** with `jit-mongo` running.
+- **Independent Verification**: Ran `git ls-files` to align documentation with actual tracked files and confirmed `cd backend && npm test` passes **22/22** with `jit-mongo` running.
 - **Final Outcome**: Clean repository layout, accurate test suite coverage, and verified documentation aligned with actual source files.
+
+### Task 5: Automated Code Review, Edge-Case Debugging & Safe Git Sync (Code0 Specialists)
+- **How Code0 Helped**: Used Code0's built-in specialist agents to audit the completed application before submission:
+  - **PR Reviewer** caught a case-sensitive actor email bypass in duplicate/self-approval checks and a `MONGO_URI` vs. `MONGODB_URI` mismatch in documentation.
+  - **Security Reviewer** flagged the production risk of header-based actor simulation and the theoretical concurrent duplicate-creation window.
+  - **Bug Hunter** traced two subtle edge cases: revoking an active grant right after `expiresAt` passes (missing `expiresAt: { $gt: now }` in the revoke update predicate) and leaving stale actionable cards visible in `RequestQueue.jsx` when a post-mutation refresh fails.
+  - **Git Helper** detected that local `main` was behind `origin/main` with unstaged edits and provided a non-destructive `git stash` → `git pull --ff-only` → `git stash apply` workflow without rewriting published history.
+- **Independent Verification**: Inspected `actor.js`, `requestService.js`, `App.jsx`, and `RequestQueue.jsx` directly, applied the email normalization, revoke expiry predicate, and stale-refresh UI guard, added regression tests in `backend/tests/requests.test.js` (bringing the suite to **22/22 passing**), and verified frontend `npm run lint` and `npm run build`. Evaluated the Security Reviewer's auth finding against the demo scope and documented the production JWT/OIDC path under Known Limitations.
+- **Final Outcome**: Closed real security/state edge cases, kept Git history clean without force-pushing, and ensured tests and documentation matched the final code.
 
 ## Known Limitations & Production Roadmap
 
 1. **Simulated Header-Based Actor Context**: Role and email identity are simulated through request headers (`actor.js` middleware) so reviewers can switch between Developer and Approver locally without login friction. Production deployments should replace this with signed **JWT / OAuth2 / OIDC** authentication.
-2. **Lazy Expiration vs. Scheduled Expiry Worker**: Stale grants expire lazily on the next request API call (and `logRequestAction` still rejects grants where `expiresAt <= now`). High-scale systems that need immediate expiry alerts/webhooks should pair this with a background worker or MongoDB TTL/scheduler job.
+2. **Lazy Expiration vs. Scheduled Expiry Worker**: Stale grants expire lazily on the next request API call (and both `logRequestAction` and `revoke` enforce `expiresAt > now`). High-scale systems that need immediate expiry alerts/webhooks should pair this with a background worker or MongoDB TTL/scheduler job.
 3. **Embedded `auditTrail` & Partial Unique Index**: Storing `auditTrail` inside each `AccessRequest` document suits short-lived grants, whereas high-volume compliance logs should move to a dedicated append-only collection. Similarly, adding a MongoDB **partial unique index** on `{ requesterEmail, resourceId }` (for `status` in `['pending', 'active']`) would close any millisecond-level duplicate race between `exists()` and `create()`.
-4. **Email Normalization Consistency**: `logRequestAction` explicitly calls `actor.email.toLowerCase()`, while `createRequest` and `transitionRequest` rely on the incoming `actor.email` already being normalized upstream.
