@@ -143,7 +143,7 @@ jit-access-portal/
 
 ### 1. Clone the Repository
 ```bash
-git clone [https://github.com/shudhanshu2708/JIT-Just-In-Time-Temporary-Access-Audit-Portal.git](https://github.com/shudhanshu2708/JIT-Just-In-Time-Temporary-Access-Audit-Portal.git)
+git clone https://github.com/shudhanshu2708/JIT-Just-In-Time-Temporary-Access-Audit-Portal.git
 cd JIT-Just-In-Time-Temporary-Access-Audit-Portal
 ```
 
